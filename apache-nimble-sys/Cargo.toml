@@ -28,7 +28,7 @@ cbindgen = "0.26.0"
 
 [features]
 # Implements critical sections for the critical-section crate.
-critical-section-impl = ["critical-section/restore-state-u32"]
+critical-section-impl = ["critical-section/restore-state-bool"]
 
 # drivers
 nrf52840 = ["dep:nrf-pac", "nrf-pac/nrf52840"]

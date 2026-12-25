@@ -107,12 +107,12 @@ mod cs_impl {
     critical_section::set_impl!(CriticalSection);
 
     unsafe impl critical_section::Impl for CriticalSection {
-        unsafe fn acquire() -> u32 {
-            super::cs_internal::acquire() as u32
+        unsafe fn acquire() -> bool {
+            super::cs_internal::acquire()
         }
 
-        unsafe fn release(active: u32) {
-            super::cs_internal::release(active != 0);
+        unsafe fn release(active: bool) {
+            super::cs_internal::release(active);
         }
     }
 }
