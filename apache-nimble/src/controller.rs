@@ -453,6 +453,12 @@ where
                     Err(Error::Io(OsError::InvalidParameter))
                 }
             }
+            // The answer to a command such as Disconnect, which returns nothing.
+            Event::CommandStatus(c) if c.cmd_opcode == C::OPCODE => {
+                c.status.to_result().map_err(Error::Hci)?;
+                C::Return::from_hci_bytes_complete(&[])
+                    .map_err(|_| Error::Hci(HciError::INVALID_HCI_PARAMETERS))
+            }
             r => {
                 error!(
                     "unexpected response when executing sync ble cmd: {} response: {}",
@@ -474,11 +480,11 @@ impl<C: AsyncCmd + Debug> ControllerCmdAsync<C> for NimbleController {
             Event::CommandStatus(c) => {
                 if c.cmd_opcode.to_raw() == C::OPCODE.to_raw() {
                     trace!(
-                        "async command successfully started: cmd {} response {}",
+                        "async command status: cmd {} response {}",
                         Debug2Format(&cmd),
                         Debug2Format(&c)
                     );
-                    Ok(())
+                    c.status.to_result().map_err(Error::Hci)
                 } else {
                     error!(
                         "received response for unrelated command. intended cmd {} received response {}",
