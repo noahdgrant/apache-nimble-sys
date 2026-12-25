@@ -23,9 +23,8 @@ const CHIP_FEATURES: &[(bool, &str)] = &[
     (cfg!(feature = "nrf52833"), "NRF52833_XXAA"),
 ];
 
-fn set_target_flags(builder: &mut cc::Build) -> String {
-    let target = env::var("TARGET").unwrap();
-
+/// Returns the directory of the C library.
+fn set_target_flags(builder: &mut cc::Build) -> PathBuf {
     if CHIP_FEATURES.iter().filter(|(enabled, _)| *enabled).count() > 1 {
         panic!("more than one driver enabled")
     }
@@ -61,28 +60,18 @@ fn set_target_flags(builder: &mut cc::Build) -> String {
         _ => unreachable!(),
     }
 
-    // get sysroot path
+    // The compiler knows which of its C libraries fits these flags.
     let output = builder
         .get_compiler()
         .to_command()
-        .arg("-print-sysroot")
+        .arg("-print-file-name=libc.a")
         .output()
-        .expect("could not get sysroot path");
-    let string = String::from_utf8(output.stdout).unwrap();
-    let sysroot = string.trim();
-
-    // libc path
-    match (target.as_str(), *chip) {
-        // nRF52 series (Cortex-M4F, v7e-m+fp)
-        ("thumbv7em-none-eabihf", "NRF52840_XXAA")
-        | ("thumbv7em-none-eabihf", "NRF52832_XXAA" | "NRF52833_XXAA") => {
-            format!("{sysroot}/lib/thumb/v7e-m+fp/hard")
-        }
-        ("thumbv7em-none-eabi", "NRF52840_XXAA") | ("thumbv7em-none-eabi", "NRF52832_XXAA") => {
-            format!("{sysroot}/lib/thumb/v7e-m+fp/softfp")
-        }
-        _ => panic!("unsupported target and chip pair: ({}, {})", target, chip),
-    }
+        .expect("could not run the C compiler");
+    let libc = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
+    libc.parent()
+        .filter(|path| path.is_absolute())
+        .expect("the C compiler has no C library (newlib)")
+        .to_path_buf()
 }
 
 fn compile_nimble(generated_port_layer_types: PathBuf) {
@@ -140,7 +129,7 @@ fn compile_nimble(generated_port_layer_types: PathBuf) {
 
     // Note: some of the libc functions we replace ourselves, like __assert_func. See the `interop`
     // module in one of the port-layer files.
-    println!("cargo:rustc-link-search={libc_path}");
+    println!("cargo:rustc-link-search={}", libc_path.display());
     println!("cargo:rustc-link-lib=static=c");
 }
 

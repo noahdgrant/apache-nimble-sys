@@ -5,13 +5,15 @@ use std::process::Command;
 /// Where the C library of the ARM compiler has its headers. `None` leaves it to
 /// `BINDGEN_EXTRA_CLANG_ARGS`.
 fn sysroot() -> Option<String> {
+    // Not `-print-sysroot`, which prints nothing on Debian and Ubuntu.
     let output = Command::new("arm-none-eabi-gcc")
-        .arg("-print-sysroot")
+        .arg("-print-file-name=libc.a")
         .output()
         .ok()?;
-    let sysroot = String::from_utf8(output.stdout).ok()?;
-    let sysroot = sysroot.trim();
-    (!sysroot.is_empty()).then(|| format!("--sysroot={sysroot}"))
+    let libc = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
+    // From `<sysroot>/lib/libc.a`. Without a C library, the compiler prints only the name.
+    let sysroot = libc.parent()?.parent()?;
+    Some(format!("--sysroot={}", sysroot.display()))
 }
 
 fn generate_bindings() {
