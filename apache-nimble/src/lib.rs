@@ -76,7 +76,7 @@ impl<'ch, M: RawMutex, T, const N: usize> Future for ReadyToSend<'ch, M, T, N> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, defmt::Format)]
 #[repr(u32)]
 pub enum OsError {
     NoMem = raw::os_error_OS_ENOMEM,
@@ -113,6 +113,12 @@ impl From<u32> for OsError {
     }
 }
 
+impl core::fmt::Display for OsError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self, f)
+    }
+}
+impl core::error::Error for OsError {}
 impl embedded_io::Error for OsError {
     fn kind(&self) -> embedded_io::ErrorKind {
         embedded_io::ErrorKind::WriteZero

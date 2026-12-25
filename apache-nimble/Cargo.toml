@@ -7,13 +7,13 @@ license = "Apache-2.0"
 
 [dependencies]
 cty = "0.2.1"
-embedded-io = "0.6.0"
-embassy-sync = "0.7.2"
+embedded-io = "0.7"
+embassy-sync = "0.8.0"
 embassy-time = "0.5.0"
 embassy-futures = "0.1.2"
 apache-nimble-sys = { path = "../apache-nimble-sys" }
-bt-hci = "0.6"
-defmt = "0.3"
+bt-hci = "0.10"
+defmt = "1"
 
 [build-dependencies]
 cc = "1.0"
@@ -26,6 +26,7 @@ critical-section = ["apache-nimble-sys/critical-section"]
 # drivers
 nrf52840 = ["apache-nimble-sys/nrf52840"]
 nrf52832 = ["apache-nimble-sys/nrf52832"]
+nrf52833 = ["apache-nimble-sys/nrf52833"]
 
 # port layers
 port-layer-embassy = ["apache-nimble-sys/port-layer-embassy"]

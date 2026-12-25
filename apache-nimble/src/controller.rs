@@ -210,14 +210,14 @@ impl NimbleController {
         trace!("sending cmd: {}", Debug2Format(cmd));
 
         // serialize cmd
-        let cmd_data = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, cmd.size()) };
-        if let Err(e) = cmd.write_hci(cmd_data) {
+        let cmd_data = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, WriteHci::size(cmd)) };
+        if let Err(e) = WriteHci::write_hci(cmd, cmd_data) {
             error!("failed to convert cmd into raw bytes: {}", Debug2Format(&e));
             unsafe { raw::ble_transport_free(ptr) };
             return Err(Error::Io(OsError::NoMem));
         }
         self.transform(cmd, unsafe {
-            core::slice::from_raw_parts_mut(ptr as *mut u8, cmd.size())
+            core::slice::from_raw_parts_mut(ptr as *mut u8, WriteHci::size(cmd))
         });
 
         // queue the command in the nimble controller
@@ -351,9 +351,15 @@ impl bt_hci::controller::Controller for NimbleController {
         Ok(())
     }
 
+    type Buffer<'a> = [u8; HCI_PKT_BUF_SIZE];
+
+    fn alloc_buf(&self) -> Result<Self::Buffer<'_>, Self::Error> {
+        Ok([0; HCI_PKT_BUF_SIZE])
+    }
+
     async fn read<'a>(
         &self,
-        buf: &'a mut [u8],
+        buf: &'a mut Self::Buffer<'_>,
     ) -> Result<bt_hci::ControllerToHostPacket<'a>, Self::Error> {
         let len = buf.len();
         loop {

@@ -20,6 +20,7 @@ const DEFINE: &str = "DEFINE_EMBASSY";
 const CHIP_FEATURES: &[(bool, &str)] = &[
     (cfg!(feature = "nrf52840"), "NRF52840_XXAA"),
     (cfg!(feature = "nrf52832"), "NRF52832_XXAA"),
+    (cfg!(feature = "nrf52833"), "NRF52833_XXAA"),
 ];
 
 fn set_target_flags(builder: &mut cc::Build) -> String {
@@ -41,7 +42,7 @@ fn set_target_flags(builder: &mut cc::Build) -> String {
 
     // driver setup
     match *chip {
-        "NRF52840_XXAA" | "NRF52832_XXAA" => {
+        "NRF52840_XXAA" | "NRF52832_XXAA" | "NRF52833_XXAA" => {
             if cfg!(feature = "controller") {
                 // Driver (common nrf52 driver for 52832 & 52840)
                 add_c_files(builder, "../mynewt-nimble/nimble/drivers/nrf5x/src/nrf52");
@@ -76,7 +77,7 @@ fn set_target_flags(builder: &mut cc::Build) -> String {
     match (target.as_str(), *chip) {
         // nRF52 series (Cortex-M4F, v7e-m+fp)
         ("thumbv7em-none-eabihf", "NRF52840_XXAA")
-        | ("thumbv7em-none-eabihf", "NRF52832_XXAA") => {
+        | ("thumbv7em-none-eabihf", "NRF52832_XXAA" | "NRF52833_XXAA") => {
             format!("{sysroot}/lib/thumb/v7e-m+fp/hard")
         }
         ("thumbv7em-none-eabi", "NRF52840_XXAA")
