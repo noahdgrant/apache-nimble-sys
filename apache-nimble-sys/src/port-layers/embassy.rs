@@ -1,25 +1,19 @@
+use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, Ordering};
-use core::task::{RawWaker, RawWakerVTable, Waker};
 
-use critical_section::{acquire, release, RestoreState};
-use defmt::{error, trace};
 use embassy_futures::select::{select, Either};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use embassy_sync::channel::Channel;
-use embassy_sync::waitqueue::AtomicWaker;
-use embassy_time::Timer;
-use embassy_time_driver::{now, schedule_wake};
+use embassy_sync::signal::Signal;
+use embassy_time::{Duration, Instant, Timer};
 
 use crate::driver;
 
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
-// NOTE: try not to use defmt log macros in functions that can be called from an interrupt context.
-// This can cause the program to crash. I suspect that when the `critical-section` feature is
-// enabled, the global logger can be taken reentrantly. For example, if a RADIO interrupt handler
-// is triggered while a task is calling a defmt macro like `info!`, and another defmt log occurs
-// within the interrupt handler, then defmt will panic due to it being used reentrantly.
+// NimBLE calls many of these functions from its interrupt handlers. Do not log in them: the
+// interrupt can come in the middle of another log message, and defmt panics when it is used
+// reentrantly.
 
 // Init
 
@@ -51,20 +45,16 @@ static mut EQ_POOL: [EventQueueState; 8] = [EQ; 8];
 #[no_mangle]
 pub struct ble_npl_eventq {
     ch: &'static EventQueueState,
-    len: u8,
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ble_npl_eventq_init(evq: *mut ble_npl_eventq) {
-    // trace!("eventq init: {}", evq);
-    evq.write_bytes(0, 1);
     if let Some(q) = EQ_POOL.iter().find(|q| {
         q.taken
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
     }) {
-        (*evq).ch = q;
-        (*evq).len = 0;
+        evq.write(ble_npl_eventq { ch: q });
     } else {
         panic!("no more event queues")
     };
@@ -81,66 +71,61 @@ pub async unsafe fn ble_npl_eventq_get(
     evq: *mut ble_npl_eventq,
     tmo: ble_npl_time_t,
 ) -> *mut ble_npl_event {
-    // trace!("eventq get: {}", evq);
-
     // it can be possible for the event queue to be in a state where there is always something to
     // dequeue between iterations, which causes other tasks to not be able to run.
     embassy_futures::yield_now().await;
 
     let ev = if (tmo == 0) {
-        (*evq).ch.q.try_receive().unwrap_or(core::ptr::null_mut())
+        (*evq).ch.q.try_receive().unwrap_or(null_mut())
     } else if (tmo == u32::MAX) {
         (*evq).ch.q.receive().await
     } else {
-        match select((*evq).ch.q.receive(), Timer::after_millis(tmo as u64)).await {
+        match select((*evq).ch.q.receive(), Timer::after_ticks(tmo as u64)).await {
             Either::First(ptr) => ptr,
-            Either::Second(_) => core::ptr::null_mut(),
+            Either::Second(_) => null_mut(),
         }
     };
 
     if !ev.is_null() {
         (*ev).queued = false;
-        (*evq).len -= 1;
     }
 
     ev
 }
 
+/// Does nothing if the event is already in a queue. NimBLE relies on that.
 #[no_mangle]
 pub unsafe extern "C" fn ble_npl_eventq_put(evq: *mut ble_npl_eventq, ev: *mut ble_npl_event) {
-    // trace!("eventq put: evq {} ev {}", evq, ev);
-
-    (*ev).queued = true;
-    (*evq).len += 1;
-    if let Err(e) = (*evq).ch.q.try_send(ev) {
-        panic!("event queue error: {:?}", e)
-    };
+    driver::cs_internal::with_fn(|| {
+        if (*ev).queued {
+            return;
+        }
+        (*ev).queued = true;
+        if (*evq).ch.q.try_send(ev).is_err() {
+            panic!("event queue full");
+        }
+    });
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ble_npl_eventq_remove(evq: *mut ble_npl_eventq, ev: *mut ble_npl_event) {
-    // trace!("eventq remove: evq {} ev {}", evq, ev);
-
     // for the same reason as the FreeRTOS port, we have no way of picking out a specific item from
     // the channel, so we just remove everything and put them back, except for the item we want to
     // remove.
     driver::cs_internal::with_fn(|| {
-        for _ in 0..(*evq).len {
-            let pulled = (*evq).ch.q.try_receive().unwrap();
-
-            if core::ptr::eq(pulled, ev) {
-                (*ev).queued = false;
-                (*evq).len -= 1;
-                continue;
-            }
-
-            if let Err(e) = (*evq).ch.q.try_send(pulled) {
-                panic!(
-                    "unexpected error when putting events back into the queue: {:?}",
-                    e
-                )
-            };
+        if !(*ev).queued {
+            return;
         }
+        for _ in 0..(*evq).ch.q.len() {
+            let Ok(pulled) = (*evq).ch.q.try_receive() else {
+                break;
+            };
+            if !core::ptr::eq(pulled, ev) {
+                // This cannot fail: there is now room for one.
+                let _ = (*evq).ch.q.try_send(pulled);
+            }
+        }
+        (*ev).queued = false;
     });
 }
 
@@ -169,7 +154,6 @@ pub unsafe extern "C" fn ble_npl_event_init(
     fn_: *mut ble_npl_event_fn,
     arg: *mut (),
 ) {
-    trace!("event init: {}", ev);
     ev.write_bytes(0, 1);
     (*ev).queued = false;
     (*ev).arg_ptr = arg;
@@ -260,7 +244,11 @@ pub extern "C" fn ble_npl_sem_get_count(sem: *mut ble_npl_sem) -> u16 {
 
 // Callouts
 
-static VTABLE: RawWakerVTable = RawWakerVTable::new(clone_waker, callout_cb, callout_cb, |_| {});
+/// The active callouts, as a linked list. Use it only inside `cs_internal`.
+static mut CALLOUTS: *mut ble_npl_callout = null_mut();
+
+/// Tells [`run_callouts`] that there is a new callout.
+static CALLOUTS_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 #[repr(C)]
 #[no_mangle]
@@ -269,6 +257,59 @@ pub struct ble_npl_callout {
     expires_at: u32,
     event_queue: *mut ble_npl_eventq,
     event: ble_npl_event,
+    next: *mut ble_npl_callout,
+}
+
+/// Takes a callout out of the list, if it is there.
+///
+/// Safety: call this only inside `cs_internal`.
+unsafe fn unlink_callout(c: *mut ble_npl_callout) {
+    let mut link = &raw mut CALLOUTS;
+    while !(*link).is_null() {
+        if core::ptr::eq(*link, c) {
+            *link = (*c).next;
+            return;
+        }
+        link = &raw mut (**link).next;
+    }
+}
+
+/// Queues the events of the callouts that have expired, and returns the time until the next one.
+fn expire_callouts() -> Option<Duration> {
+    let mut soonest: Option<u32> = None;
+    unsafe {
+        driver::cs_internal::with_fn(|| {
+            let now = ble_npl_time_get();
+            let mut link = &raw mut CALLOUTS;
+            while !(*link).is_null() {
+                let c = *link;
+                // The ticks wrap around.
+                let left = (*c).expires_at.wrapping_sub(now) as i32;
+                if left <= 0 {
+                    *link = (*c).next;
+                    (*c).active = false;
+                    ble_npl_eventq_put((*c).event_queue, &raw mut (*c).event);
+                } else {
+                    let left = left as u32;
+                    soonest = Some(soonest.map_or(left, |s| s.min(left)));
+                    link = &raw mut (*c).next;
+                }
+            }
+        });
+    }
+    soonest.map(|ticks| Duration::from_ticks(ticks as u64))
+}
+
+/// Runs the callouts. They do not expire unless a task runs this.
+pub async fn run_callouts() -> ! {
+    loop {
+        match expire_callouts() {
+            Some(left) => {
+                select(CALLOUTS_CHANGED.wait(), Timer::after(left)).await;
+            }
+            None => CALLOUTS_CHANGED.wait().await,
+        }
+    }
 }
 
 #[no_mangle]
@@ -278,17 +319,13 @@ pub unsafe extern "C" fn ble_npl_callout_init(
     ev_cb: *mut ble_npl_event_fn,
     ev_arg: *mut (),
 ) {
-    // trace!(
-    //     "callout init: co {} evq {} cb {} arg {}",
-    //     c,
-    //     evq,
-    //     ev_cb,
-    //     ev_arg
-    // );
-    c.write_bytes(0, 1);
-    (*c).active = false;
-    (*c).event_queue = evq;
-    ble_npl_event_init(&mut (*c).event as _, ev_cb, ev_arg);
+    driver::cs_internal::with_fn(|| {
+        // NimBLE initializes the callouts of a connection again for each new one.
+        unlink_callout(c);
+        c.write_bytes(0, 1);
+        (*c).event_queue = evq;
+        ble_npl_event_init(&raw mut (*c).event, ev_cb, ev_arg);
+    });
 }
 
 #[no_mangle]
@@ -296,31 +333,36 @@ pub unsafe extern "C" fn ble_npl_callout_reset(
     c: *mut ble_npl_callout,
     ticks: ble_npl_time_t,
 ) -> ble_npl_error_t {
-    // trace!("callout reset: {}", c);
-    (*c).expires_at = now() as u32 + ticks;
-    schedule_wake(
-        (*c).expires_at as u64,
-        &Waker::from_raw(RawWaker::new(c as _, &VTABLE)),
-    );
-    (*c).active = true;
-    ble_npl_error_BLE_NPL_ENOENT
+    driver::cs_internal::with_fn(|| {
+        ble_npl_callout_stop(c);
+        (*c).expires_at = ble_npl_time_get().wrapping_add(ticks);
+        (*c).active = true;
+        (*c).next = CALLOUTS;
+        CALLOUTS = c;
+    });
+    CALLOUTS_CHANGED.signal(());
+    ble_npl_error_BLE_NPL_OK
 }
 
+/// Also takes back the event of a callout that has expired, if nothing has handled it yet.
 #[no_mangle]
 pub unsafe extern "C" fn ble_npl_callout_stop(co: *mut ble_npl_callout) {
-    // trace!("callout stop: {}", co);
-    (*co).active = false;
+    driver::cs_internal::with_fn(|| {
+        unlink_callout(co);
+        (*co).active = false;
+        if (*co).event.queued {
+            ble_npl_eventq_remove((*co).event_queue, &raw mut (*co).event);
+        }
+    });
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ble_npl_callout_is_active(c: *mut ble_npl_callout) -> bool {
-    // trace!("callout is active: {}", c);
     (*c).active
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ble_npl_callout_get_ticks(co: *mut ble_npl_callout) -> ble_npl_time_t {
-    // trace!("callout ticks: {}", co);
     (*co).expires_at
 }
 
@@ -329,20 +371,11 @@ pub unsafe extern "C" fn ble_npl_callout_remaining_ticks(
     co: *mut ble_npl_callout,
     time: ble_npl_time_t,
 ) -> ble_npl_time_t {
-    (time - (*co).expires_at)
-}
-
-fn clone_waker(data: *const ()) -> RawWaker {
-    RawWaker::new(data, &VTABLE)
-}
-
-fn callout_cb(ctx: *const ()) {
-    unsafe {
-        let co: *mut ble_npl_callout = ctx as *mut ble_npl_callout;
-        if ((*co).active) {
-            ble_npl_eventq_put((*co).event_queue, &mut (*co).event as _)
-        }
-        (*co).active = false;
+    let left = (*co).expires_at.wrapping_sub(time);
+    if (left as i32) < 0 {
+        0
+    } else {
+        left
     }
 }
 
@@ -351,7 +384,7 @@ fn callout_cb(ctx: *const ()) {
 #[no_mangle]
 pub extern "C" fn ble_npl_time_get() -> u32 {
     // trace!("time get");
-    now() as u32
+    Instant::now().as_ticks() as u32
 }
 
 #[no_mangle]
@@ -360,7 +393,7 @@ pub unsafe extern "C" fn ble_npl_time_ms_to_ticks(
     out_ticks: *mut ble_npl_time_t,
 ) -> ble_npl_error_t {
     // trace!("time ms to ticks");
-    *out_ticks = embassy_time::Instant::from_millis(ms as u64).as_ticks() as u32;
+    *out_ticks = Instant::from_millis(ms as u64).as_ticks() as u32;
     ble_npl_error_BLE_NPL_OK
 }
 
@@ -370,20 +403,20 @@ pub unsafe extern "C" fn ble_npl_time_ticks_to_ms(
     out_ms: *mut u32,
 ) -> ble_npl_error_t {
     // trace!("time ticks to ms");
-    *out_ms = embassy_time::Instant::from_ticks(ticks as u64).as_millis() as u32;
+    *out_ms = Instant::from_ticks(ticks as u64).as_millis() as u32;
     ble_npl_error_BLE_NPL_OK
 }
 
 #[no_mangle]
 pub extern "C" fn ble_npl_time_ms_to_ticks32(ms: u32) -> ble_npl_time_t {
     // trace!("time ms to ticks 32");
-    embassy_time::Instant::from_millis(ms as u64).as_ticks() as u32
+    Instant::from_millis(ms as u64).as_ticks() as u32
 }
 
 #[no_mangle]
 pub extern "C" fn ble_npl_time_ticks_to_ms32(ticks: ble_npl_time_t) -> u32 {
     // trace!("time ticks to ms 32");
-    embassy_time::Instant::from_ticks(ticks as u64).as_millis() as u32
+    Instant::from_ticks(ticks as u64).as_millis() as u32
 }
 
 /// Used to set up interrupt handlers. This is only really used for the controller driver.
@@ -419,62 +452,3 @@ pub unsafe extern "C" fn ble_npl_hw_exit_critical(ctx: u32) {
 pub extern "C" fn ble_npl_hw_is_in_critical() -> bool {
     driver::cs_internal::CS_FLAG.load(Ordering::Relaxed)
 }
-
-// newlib
-// These are only relevant since we need to link libc/newlib later on. (See build.rs for
-// apache-nimble)
-
-// #[no_mangle]
-// pub extern "C" fn _sbrk() {
-//     unimplemented!()
-// }
-
-// #[no_mangle]
-// pub extern "C" fn _write() {
-//     unimplemented!()
-// }
-
-// #[no_mangle]
-// pub extern "C" fn _close() {
-//     unimplemented!()
-// }
-
-// #[no_mangle]
-// pub extern "C" fn _lseek() {
-//     unimplemented!()
-// }
-
-// #[no_mangle]
-// pub extern "C" fn _read() {
-//     unimplemented!()
-// }
-
-// #[no_mangle]
-// pub extern "C" fn _fstat() {
-//     unimplemented!()
-// }
-
-// #[no_mangle]
-// pub extern "C" fn _isatty() {
-//     unimplemented!()
-// }
-
-// #[no_mangle]
-// pub extern "C" fn _exit() {
-//     unimplemented!()
-// }
-
-// #[no_mangle]
-// pub extern "C" fn _open() {
-//     unimplemented!()
-// }
-
-// #[no_mangle]
-// pub extern "C" fn _kill() {
-//     unimplemented!()
-// }
-
-// #[no_mangle]
-// pub extern "C" fn _getpid() {
-//     unimplemented!()
-// }

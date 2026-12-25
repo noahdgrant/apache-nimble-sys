@@ -26,12 +26,7 @@ const CHIP_FEATURES: &[(bool, &str)] = &[
 fn set_target_flags(builder: &mut cc::Build) -> String {
     let target = env::var("TARGET").unwrap();
 
-    if CHIP_FEATURES
-        .iter()
-        .filter(|(enabled, _)| *enabled)
-        .count()
-        > 1
-    {
+    if CHIP_FEATURES.iter().filter(|(enabled, _)| *enabled).count() > 1 {
         panic!("more than one driver enabled")
     }
 
@@ -45,18 +40,21 @@ fn set_target_flags(builder: &mut cc::Build) -> String {
         "NRF52840_XXAA" | "NRF52832_XXAA" | "NRF52833_XXAA" => {
             if cfg!(feature = "controller") {
                 // Driver (common nrf52 driver for 52832 & 52840)
-                add_c_files(builder, "../mynewt-nimble/nimble/drivers/nrf5x/src/nrf52");
-                add_c_files(builder, "../mynewt-nimble/nimble/drivers/nrf5x/src");
-                builder.include("../mynewt-nimble/nimble/drivers/nrf5x/include");
+                add_c_files(
+                    builder,
+                    "../vendor/mynewt-nimble/nimble/drivers/nrf5x/src/nrf52",
+                );
+                add_c_files(builder, "../vendor/mynewt-nimble/nimble/drivers/nrf5x/src");
+                builder.include("../vendor/mynewt-nimble/nimble/drivers/nrf5x/include");
 
-                // CMSIS_5 (needed for nrfx)
-                builder.include("../CMSIS_5/CMSIS/Core/Include");
+                // CMSIS (needed for nrfx)
+                builder.include("../vendor/CMSIS_5/CMSIS/Core/Include");
 
                 // nRFx
                 builder.define(chip, None);
-                builder.include("../nrfx");
-                builder.include("../nrfx/mdk");
-                builder.include("../nrfx/hal");
+                builder.include("../vendor/nrfx");
+                builder.include("../vendor/nrfx/mdk");
+                builder.include("../vendor/nrfx/hal");
                 builder.include("nrfx_include");
             }
         }
@@ -80,8 +78,7 @@ fn set_target_flags(builder: &mut cc::Build) -> String {
         | ("thumbv7em-none-eabihf", "NRF52832_XXAA" | "NRF52833_XXAA") => {
             format!("{sysroot}/lib/thumb/v7e-m+fp/hard")
         }
-        ("thumbv7em-none-eabi", "NRF52840_XXAA")
-        | ("thumbv7em-none-eabi", "NRF52832_XXAA") => {
+        ("thumbv7em-none-eabi", "NRF52840_XXAA") | ("thumbv7em-none-eabi", "NRF52832_XXAA") => {
             format!("{sysroot}/lib/thumb/v7e-m+fp/softfp")
         }
         _ => panic!("unsupported target and chip pair: ({}, {})", target, chip),
@@ -91,7 +88,7 @@ fn set_target_flags(builder: &mut cc::Build) -> String {
 fn compile_nimble(generated_port_layer_types: PathBuf) {
     let target = env::var("TARGET").unwrap();
     let mut builder = cc::Build::new();
-    
+
     // Configure cross-compiler for ARM targets
     if target.starts_with("thumbv") {
         builder.compiler("arm-none-eabi-gcc");
@@ -101,52 +98,37 @@ fn compile_nimble(generated_port_layer_types: PathBuf) {
     builder.define(DEFINE, None);
 
     // Transport
-    add_c_files(&mut builder, "../mynewt-nimble/nimble/transport/src");
-    builder.include("../mynewt-nimble/nimble/transport/include");
+    add_c_files(&mut builder, "../vendor/mynewt-nimble/nimble/transport/src");
+    builder.include("../vendor/mynewt-nimble/nimble/transport/include");
 
     // Porting layer
-    builder.include("../mynewt-nimble/nimble/include"); // nimble_npl.h
+    builder.include("../vendor/mynewt-nimble/nimble/include"); // nimble_npl.h
     builder
         // note: we don't compile nimble_port.c, and hal_timer.c is only compiled when the
         // controller is enabled.
-        .file("../mynewt-nimble/porting/nimble/src/endian.c")
-        .file("../mynewt-nimble/porting/nimble/src/os_mbuf.c")
-        .file("../mynewt-nimble/porting/nimble/src/os_mempool.c")
-        .file("../mynewt-nimble/porting/nimble/src/os_cputime.c")
-        .file("../mynewt-nimble/porting/nimble/src/os_cputime_pwr2.c")
-        .file("../mynewt-nimble/porting/nimble/src/os_msys_init.c")
-        .file("../mynewt-nimble/porting/nimble/src/mem.c");
+        .file("../vendor/mynewt-nimble/porting/nimble/src/endian.c")
+        .file("../vendor/mynewt-nimble/porting/nimble/src/os_mbuf.c")
+        .file("../vendor/mynewt-nimble/porting/nimble/src/os_mempool.c")
+        .file("../vendor/mynewt-nimble/porting/nimble/src/os_cputime.c")
+        .file("../vendor/mynewt-nimble/porting/nimble/src/os_cputime_pwr2.c")
+        .file("../vendor/mynewt-nimble/porting/nimble/src/os_msys.c")
+        .file("../vendor/mynewt-nimble/porting/nimble/src/mem.c");
     // Generated types from cbindgen must be first out of the following three includes, so that the
     // dummy types aren't used.
     builder.include(generated_port_layer_types);
     builder.include(format!("{PORT_LAYER_CRATE_DIR}/include"));
-    builder.include("../mynewt-nimble/porting/nimble/include");
-
-    // Tinycrypt
-    builder
-        .file("../mynewt-nimble/ext/tinycrypt/src/aes_encrypt.c")
-        .file("../mynewt-nimble/ext/tinycrypt/src/utils.c")
-        .file("../mynewt-nimble/ext/tinycrypt/src/ccm_mode.c")
-        .include("../mynewt-nimble/ext/tinycrypt/include");
+    builder.include("../vendor/mynewt-nimble/porting/nimble/include");
 
     // Feature-specific components
     if cfg!(feature = "controller") {
-        builder.file("../mynewt-nimble/porting/nimble/src/hal_timer.c");
+        builder.file("../vendor/mynewt-nimble/porting/nimble/src/hal_timer.c");
 
         builder.define("NIMBLE_CFG_CONTROLLER", Some("1"));
-        add_c_files(&mut builder, "../mynewt-nimble/nimble/controller/src");
-        builder.include("../mynewt-nimble/nimble/controller/include");
-    }
-
-    if cfg!(feature = "host") {
-        add_c_files(&mut builder, "../mynewt-nimble/nimble/host/src");
-        builder.include("../mynewt-nimble/nimble/host/include");
-        // GAP
-        add_c_files(&mut builder, "../mynewt-nimble/nimble/host/services/gatt/src");
-        builder.include("../mynewt-nimble/nimble/host/services/gatt/include");
-        // GATT
-        add_c_files(&mut builder, "../mynewt-nimble/nimble/host/services/gap/src");
-        builder.include("../mynewt-nimble/nimble/host/services/gap/include");
+        add_c_files(
+            &mut builder,
+            "../vendor/mynewt-nimble/nimble/controller/src",
+        );
+        builder.include("../vendor/mynewt-nimble/nimble/controller/include");
     }
 
     // Target specific compilation flags
@@ -164,6 +146,8 @@ fn compile_nimble(generated_port_layer_types: PathBuf) {
 
 fn main() {
     println!("cargo:rerun-if-changed=nrfx_include");
+    println!("cargo:rerun-if-changed=../vendor");
+    println!("cargo:rerun-if-changed={PORT_LAYER_CRATE_DIR}");
 
     // Note: we aren't using nimble_npl_os.h from the port layer crate. Since those types are
     // implemented in the apache-nimble-sys crate's lib.rs file, we generate C bindings for them,

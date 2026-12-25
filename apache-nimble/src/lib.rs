@@ -11,9 +11,6 @@ use embassy_sync::channel::Channel;
 #[cfg(feature = "controller")]
 pub mod controller;
 
-#[cfg(feature = "host")]
-pub mod host;
-
 extern "C" {
     pub(crate) fn ble_ll_init();
     fn os_msys_init();
@@ -27,24 +24,15 @@ pub fn initialize_nimble() {
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .expect("attempted to initialize nimble more than once");
 
+    // The same order as NimBLE's `nimble_port_init`.
     unsafe {
-        #[cfg(feature = "controller")]
-        {
-            ble_ll_init();
-        }
-
-        #[cfg(feature = "host")]
-        {
-            raw::ble_npl_eventq_init(core::ptr::addr_of!(host::DEFLT_EVQ) as *mut _);
-        }
         os_mempool_module_init();
         os_msys_init();
-        raw::ble_transport_init();
 
-        #[cfg(feature = "host")]
-        {
-            raw::ble_transport_hs_init();
-        }
+        #[cfg(feature = "controller")]
+        ble_ll_init();
+
+        raw::ble_transport_init();
 
         #[cfg(feature = "controller")]
         {

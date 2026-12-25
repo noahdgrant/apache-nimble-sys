@@ -22,6 +22,8 @@
 
 #include <stdint.h>
 
+#include "nimble/nimble_npl_atomic_builtin.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif

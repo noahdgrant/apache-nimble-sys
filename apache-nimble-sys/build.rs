@@ -1,5 +1,18 @@
 use std::env;
 use std::path::PathBuf;
+use std::process::Command;
+
+/// Where the C library of the ARM compiler has its headers. `None` leaves it to
+/// `BINDGEN_EXTRA_CLANG_ARGS`.
+fn sysroot() -> Option<String> {
+    let output = Command::new("arm-none-eabi-gcc")
+        .arg("-print-sysroot")
+        .output()
+        .ok()?;
+    let sysroot = String::from_utf8(output.stdout).ok()?;
+    let sysroot = sysroot.trim();
+    (!sysroot.is_empty()).then(|| format!("--sysroot={sysroot}"))
+}
 
 fn generate_bindings() {
     let builder = bindgen::Builder::default()
@@ -12,6 +25,8 @@ fn generate_bindings() {
         .layout_tests(false)
         .derive_copy(false)
         .derive_default(false)
+        // The C library
+        .blocklist_function("(mem|str|b)[a-z]+")
         // These types need to be defined by us
         // Generic
         .blocklist_function("ble_npl_os_started")
@@ -66,37 +81,23 @@ fn generate_bindings() {
 
     // headers to always generate bindings for: port layer, hci definitions, syscfg
     let builder = builder
+        .clang_args(sysroot())
         .clang_arg("-Iinclude")
-        .clang_arg("-I../mynewt-nimble/nimble/include")
-        .clang_arg("-I../mynewt-nimble/porting/nimble/include")
-        .clang_arg("-I../mynewt-nimble/nimble/transport/include")
-        .header("../mynewt-nimble/nimble/include/nimble/hci_common.h")
-        .header("../mynewt-nimble/porting/nimble/include/hal/hal_timer.h")
+        .clang_arg("-I../vendor/mynewt-nimble/nimble/include")
+        .clang_arg("-I../vendor/mynewt-nimble/porting/nimble/include")
+        .clang_arg("-I../vendor/mynewt-nimble/nimble/transport/include")
+        .header("../vendor/mynewt-nimble/nimble/include/nimble/hci_common.h")
+        .header("../vendor/mynewt-nimble/porting/nimble/include/hal/hal_timer.h")
         .header("include/syscfg/syscfg.h");
 
     // controller bindings
     let builder = if cfg!(feature = "controller") {
         builder
-            .clang_arg("-DNIMBLE_CFG_CONTROLLER=1") // tinycrypt
-            .clang_arg("-I../mynewt-nimble/nimble/controller/include") // transport
-            .header("../mynewt-nimble/nimble/controller/include/controller/ble_fem.h")
-            .header("../mynewt-nimble/nimble/controller/include/controller/ble_hw.h")
-            .header("../mynewt-nimble/nimble/controller/include/controller/ble_ll.h")
-    } else {
-        builder
-    };
-
-    // host bindings
-    let builder = if cfg!(feature = "host") {
-        builder
-            .clang_arg("-I../mynewt-nimble/nimble/host/include") // ble host
-            .header("../mynewt-nimble/nimble/host/include/host/ble_hs.h")
-            // GATT
-            .header("../mynewt-nimble/nimble/host/services/gap/include/services/gap/ble_svc_gap.h")
-            // GAP
-            .header(
-                "../mynewt-nimble/nimble/host/services/gatt/include/services/gatt/ble_svc_gatt.h",
-            )
+            .clang_arg("-DNIMBLE_CFG_CONTROLLER=1")
+            .clang_arg("-I../vendor/mynewt-nimble/nimble/controller/include")
+            .header("../vendor/mynewt-nimble/nimble/controller/include/controller/ble_fem.h")
+            .header("../vendor/mynewt-nimble/nimble/controller/include/controller/ble_hw.h")
+            .header("../vendor/mynewt-nimble/nimble/controller/include/controller/ble_ll.h")
     } else {
         builder
     };

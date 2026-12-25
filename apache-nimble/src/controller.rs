@@ -17,7 +17,6 @@ use embassy_sync::mutex::Mutex;
 
 use crate::{raw, ready_to_send, OsError, OsMbuf};
 
-#[cfg(not(feature = "host"))]
 #[no_mangle]
 extern "C" fn ble_transport_to_hs_evt_impl(buf: *mut cty::c_void) -> cty::c_int {
     let ptr = buf as *const raw::ble_hci_ev;
@@ -58,7 +57,6 @@ extern "C" fn ble_transport_to_hs_evt_impl(buf: *mut cty::c_void) -> cty::c_int 
         )
 }
 
-#[cfg(not(feature = "host"))]
 #[no_mangle]
 extern "C" fn ble_transport_to_hs_acl_impl(om: *mut raw::os_mbuf) -> cty::c_int {
     let mut data = [0; HCI_PKT_BUF_SIZE];
@@ -148,7 +146,10 @@ pub struct NimbleControllerTask {
 
 impl NimbleControllerTask {
     pub async fn run(&self) -> ! {
-        unsafe { ble_ll_task().await }
+        // NimBLE uses its timers only through this.
+        join::join(raw::run_callouts(), unsafe { ble_ll_task() })
+            .await
+            .1
     }
 }
 
@@ -210,7 +211,8 @@ impl NimbleController {
         trace!("sending cmd: {}", Debug2Format(cmd));
 
         // serialize cmd
-        let cmd_data = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, WriteHci::size(cmd)) };
+        let cmd_data =
+            unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, WriteHci::size(cmd)) };
         if let Err(e) = WriteHci::write_hci(cmd, cmd_data) {
             error!("failed to convert cmd into raw bytes: {}", Debug2Format(&e));
             unsafe { raw::ble_transport_free(ptr) };

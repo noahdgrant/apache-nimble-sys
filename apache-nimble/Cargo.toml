@@ -21,8 +21,6 @@ bindgen = "0.69.0"
 cbindgen = "0.26.0"
 
 [features]
-critical-section = ["apache-nimble-sys/critical-section"]
-
 # drivers
 nrf52840 = ["apache-nimble-sys/nrf52840"]
 nrf52832 = ["apache-nimble-sys/nrf52832"]
@@ -32,5 +30,4 @@ nrf52833 = ["apache-nimble-sys/nrf52833"]
 port-layer-embassy = ["apache-nimble-sys/port-layer-embassy"]
 
 # components
-host = ["apache-nimble-sys/host"]
 controller = ["apache-nimble-sys/controller"]
