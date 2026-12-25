@@ -98,3 +98,21 @@ pub(crate) mod cs_internal {
         r
     }
 }
+
+/// Critical sections for the [`critical_section`] crate. They disable all interrupts, also
+/// NimBLE's, because the handlers of those use that crate too.
+#[cfg(feature = "critical-section-impl")]
+mod cs_impl {
+    struct CriticalSection;
+    critical_section::set_impl!(CriticalSection);
+
+    unsafe impl critical_section::Impl for CriticalSection {
+        unsafe fn acquire() -> u32 {
+            super::cs_internal::acquire() as u32
+        }
+
+        unsafe fn release(active: u32) {
+            super::cs_internal::release(active != 0);
+        }
+    }
+}

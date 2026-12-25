@@ -53,9 +53,10 @@ NimBLE's host is not included.
 
 Internally, NimBLE code will use a critical section implementation that disables all interrupts (implemented as part of the port layer).
 
-Code that uses the `critical-section` crate needs an implementation that disables all interrupts too, such as the
-`critical-section-single-core` feature of `cortex-m`. One that leaves NimBLE's interrupts (RADIO, RNG and RTC0) on
-does not work, because their handlers use critical sections of that crate themselves.
+Code that uses the `critical-section` crate needs an implementation that disables all interrupts too: either the one in
+this crate, with its feature `critical-section-impl`, or another one such as the `critical-section-single-core` feature
+of `cortex-m`. One that leaves NimBLE's interrupts (RADIO, RNG and RTC0) on does not work, because their handlers use
+critical sections of that crate themselves.
 
 ### Port layers
 
